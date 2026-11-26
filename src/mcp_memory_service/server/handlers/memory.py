@@ -1210,6 +1210,19 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
     from ...quality.search_rerank import resolve_fetch_limit
 
     limit = resolve_fetch_limit(arguments, arguments.get("limit", 10))
+    # General-search noise filter (storage/base.py): any mode driven by a query,
+    # except exact. Fetch a deeper pool so that ``limit`` real notes remain.
+    from ...storage.base import (
+        drop_search_noise,
+        is_search_noise,
+        search_noise_fetch_limit,
+        search_noise_filter_config,
+    )
+
+    hide_continuations, min_chars = False, 0
+    if query and arguments.get("mode", "semantic") != "exact":
+        hide_continuations, min_chars = search_noise_filter_config(tags)
+    fetch_limit = max(limit, search_noise_fetch_limit(limit, hide_continuations, min_chars))
     result = await storage.search_memories(
         query=query,
         mode=arguments.get("mode", "semantic"),
@@ -1219,7 +1232,7 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
         tags=tags,
         tag_match=arguments.get("tag_match", "any"),
         quality_boost=arguments.get("quality_boost", 0.0),
-        limit=limit,
+        limit=fetch_limit,
         include_debug=arguments.get("include_debug", False),
         include_superseded=arguments.get("include_superseded", False),
         ranking_weights=arguments.get("ranking_weights"),
@@ -1231,11 +1244,22 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
         return result, None
 
     memories = result["memories"]
+    if hide_continuations or min_chars:
+        memories = drop_search_noise(memories, hide_continuations, min_chars)[:limit]
+        result["memories"] = memories
+        result["total"] = len(memories)
     fallback_used = None
     if _should_use_cascading_fallback(arguments, query, memories):
         memories = await _collect_cascading_fallback_memories(
             storage, arguments, query, memories, limit
         )
+        # The exact fallback stays raw (an excerpt may be a continuation chunk);
+        # tag-fallback hits are general results and follow the same filter.
+        memories = [
+            memory for memory in memories
+            if memory.get("match_method") == "exact"
+            or not is_search_noise(memory, hide_continuations, min_chars)
+        ]
         result["memories"] = memories
         result["total"] = len(memories)
         fallback_used = True

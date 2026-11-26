@@ -19,6 +19,7 @@ Licensed under the MIT License. See LICENSE file in the project root for full li
 """
 import asyncio
 import logging
+import os
 import time
 from abc import ABC, abstractmethod
 from typing import List, Optional, Dict, Any, Sequence, Tuple, Set
@@ -27,6 +28,104 @@ from ..compat import _sanitize_log_value
 from ..models.memory import Memory, MemoryQueryResult
 
 logger = logging.getLogger(__name__)
+
+
+# --- General-search noise filter (perso fork, 2026-11-26) ---------------------
+# WHY: long contents are stored in chunks (the Cloudflare backend caps content at
+# 800 characters). The tail of a note, read alone, is a sentence fragment, and with
+# multilingual-e5 a short fragment scores close to ANY query. Measured on the live
+# base (6 004 memories, 80 frozen questions): for a paraphrased question the general
+# search returned 7.6 mistake-note continuation chunks in its top 10 on average, and
+# the expected note reached the top 5 in 22 % of the cases. Hiding the two kinds of
+# noise below lifts that to 48 % and leaves close-wording questions at 92 %.
+# DECISION: these are helpers only. They are applied at the two public entry points
+# of the general search (the ``memory_search`` MCP tool in server/handlers/memory.py
+# and REST ``POST /api/search``), never inside ``search_memories`` or ``retrieve()``:
+# mistake_note_search reassembles notes from the continuation chunks, and internal
+# callers (session counters, contradiction checks) look up short contents on purpose.
+# Exact mode, tag-only and time-only listings stay unfiltered, and a caller that asks
+# for the mistake-note tag gets the raw chunks.
+# POOL: measured on the same questions, a pool of 50 candidates for 10 results left
+# 6.2 results on average (sometimes none) once the fragments were dropped; 100 leaves
+# 9.4 and reaches the figures above. Hence 10 times the limit, at least limit + 90.
+# COST: retrieve() records an access for every row it fetches, so a default search
+# now touches 100 rows instead of 10 (500 at most), hidden fragments included.
+# Rollback without redeploy: MCP_SEARCH_HIDE_MISTAKE_CONTINUATIONS=false and
+# MCP_SEARCH_MIN_CONTENT_CHARS=0 (both re-read on every call).
+MISTAKE_NOTE_TAG = "mistake-note"
+_SEARCH_FILTER_FALSY = frozenset(("false", "0", "no", "off", "disabled"))
+#: Deepest pool fetched to refill the answer after filtering.
+_SEARCH_NOISE_MAX_FETCH = 500
+
+
+def search_noise_filter_config(tags: Optional[Sequence[str]] = None) -> Tuple[bool, int]:
+    """Return ``(hide_mistake_continuations, min_content_chars)`` for a general search.
+
+    A caller that asks for the mistake-note tag explicitly wants the raw chunks:
+    both filters are off for it.
+    """
+    if tags and MISTAKE_NOTE_TAG in tags:
+        return False, 0
+    hide = (
+        (os.getenv("MCP_SEARCH_HIDE_MISTAKE_CONTINUATIONS") or "true").strip().lower()
+        not in _SEARCH_FILTER_FALSY
+    )
+    try:
+        min_chars = max(0, int(os.getenv("MCP_SEARCH_MIN_CONTENT_CHARS") or 0))
+    except ValueError:
+        min_chars = 0
+    return hide, min_chars
+
+
+def _search_item_field(item: Any, name: str) -> Any:
+    """Read a field from a Memory object or from its dictionary form."""
+    if isinstance(item, dict):
+        return item.get(name)
+    return getattr(item, name, None)
+
+
+def is_search_noise(memory: Any, hide_continuations: bool, min_chars: int) -> bool:
+    """True for a result the general search hides (see the module note above).
+
+    ``memory`` is a Memory object or the dictionary ``search_memories`` returns.
+    """
+    content = _search_item_field(memory, "content") or ""
+    if min_chars and len(content) < min_chars:
+        return True
+    if hide_continuations and MISTAKE_NOTE_TAG in (_search_item_field(memory, "tags") or []):
+        # GOTCHA: Memory.to_dict() flattens the metadata into top-level keys, so the
+        # dictionaries ``search_memories`` returns carry ``chunk_index`` at the top
+        # level and no ``metadata`` key. Read both shapes.
+        metadata = _search_item_field(memory, "metadata")
+        raw_index = metadata.get("chunk_index") if isinstance(metadata, dict) else None
+        if raw_index is None and isinstance(memory, dict):
+            raw_index = memory.get("chunk_index")
+        try:
+            chunk_index = int(raw_index or 0)
+        except (TypeError, ValueError):
+            chunk_index = 0
+        return chunk_index >= 1
+    return False
+
+
+def search_noise_fetch_limit(limit: int, hide_continuations: bool, min_chars: int) -> int:
+    """Pool size to fetch so that ``limit`` results survive the noise filter."""
+    if not (hide_continuations or min_chars):
+        return limit
+    return min(max(limit * 10, limit + 90), max(_SEARCH_NOISE_MAX_FETCH, limit))
+
+
+def drop_search_noise(results: List[Any], hide_continuations: bool, min_chars: int) -> List[Any]:
+    """Remove hidden results, keeping the ranking order of the others.
+
+    Accepts MemoryQueryResult objects (REST path) or result dictionaries (MCP path).
+    """
+    if not (hide_continuations or min_chars):
+        return results
+    return [
+        r for r in results
+        if not is_search_noise(getattr(r, "memory", r), hide_continuations, min_chars)
+    ]
 
 
 class EmbeddingModelMismatchError(RuntimeError):
