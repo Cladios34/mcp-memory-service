@@ -48,8 +48,13 @@ logger = logging.getLogger(__name__)
 # POOL: measured on the same questions, a pool of 50 candidates for 10 results left
 # 6.2 results on average (sometimes none) once the fragments were dropped; 100 leaves
 # 9.4 and reaches the figures above. Hence 10 times the limit, at least limit + 90.
-# COST: retrieve() records an access for every row it fetches, so a default search
-# now touches 100 rows instead of 10 (500 at most), hidden fragments included.
+# COST: retrieve() records an access (access_count, last_accessed_at) for every row
+# it fetches, hidden fragments included, and hybrid mode reads twice the pool. A
+# default search of 10 results therefore writes about 100 rows in semantic mode and
+# about 200 in hybrid mode, instead of 10 (limit 100: up to 1 000). These keys are
+# local only (never synced to Cloudflare) and are merged key by key (#1464), so no
+# other metadata is at risk; they feed the ``ranked`` mode and staleness, which see
+# inflated counts. Accepted for the retrieval gain; measured median 12 ms -> 80 ms.
 # Rollback without redeploy: MCP_SEARCH_HIDE_MISTAKE_CONTINUATIONS=false and
 # MCP_SEARCH_MIN_CONTENT_CHARS=0 (both re-read on every call).
 MISTAKE_NOTE_TAG = "mistake-note"
