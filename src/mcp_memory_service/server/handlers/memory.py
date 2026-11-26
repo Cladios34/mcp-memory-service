@@ -1281,7 +1281,14 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
     # Measured on the live base (80 frozen questions, top 5): semantic 22 % on
     # paraphrased questions, hybrid with the noise filter 60 %. An explicit mode and
     # a search without a query are never changed. Unset or invalid: upstream default.
-    if arguments.get("query") and not arguments.get("mode"):
+    # GOTCHA: hybrid filters tags and dates AFTER the fused ranking and has no quality
+    # rerank, where semantic filters in SQL and honours quality_boost. A search that
+    # uses one of them keeps the upstream default, so it loses nothing.
+    plain_search = not any(
+        arguments.get(name)
+        for name in ("tags", "time_expr", "after", "before", "quality_boost")
+    )
+    if arguments.get("query") and not arguments.get("mode") and plain_search:
         default_mode = (os.getenv("MCP_MEMORY_SEARCH_DEFAULT_MODE") or "").strip().lower()
         if default_mode in ("semantic", "hybrid"):
             arguments = {**arguments, "mode": default_mode}
@@ -1366,7 +1373,7 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
         # tag-fallback hits are general results and follow the same filter.
         memories = [
             memory for memory in memories
-            if memory.get("match_method") == "exact"
+            if memory.get("match_method") == "exact_fallback"
             or not is_search_noise(memory, hide_continuations, min_chars)
         ]
         result["memories"] = memories

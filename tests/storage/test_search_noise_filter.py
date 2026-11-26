@@ -192,3 +192,43 @@ async def test_invalid_default_mode_is_ignored(monkeypatch):
     monkeypatch.setenv("MCP_MEMORY_SEARCH_DEFAULT_MODE", "exact")
     _hashes, _total, call = await _search({"query": "question", "limit": 2})
     assert call["mode"] == "semantic"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra",
+    [{"tags": ["projet"]}, {"time_expr": "last week"}, {"after": "2026-11-01"}, {"before": "2026-11-30"}, {"quality_boost": 0.1}],
+)
+async def test_default_mode_skips_filtered_searches(monkeypatch, extra):
+    """Hybrid post-filters tags and dates and has no quality rerank: such searches stay semantic."""
+    monkeypatch.setenv("MCP_MEMORY_SEARCH_DEFAULT_MODE", "hybrid")
+    _hashes, _total, call = await _search({"query": "question", "limit": 2, **extra})
+    assert call["mode"] == "semantic"
+
+
+class _SparseStorage:
+    """Primary search finds nothing; the exact and tag fallbacks each find a fragment."""
+
+    async def search_memories(self, **kwargs):
+        if kwargs.get("mode") == "exact":
+            memories = [dict(SHORT.to_dict()), dict(MISTAKE_TAIL.to_dict())]
+        elif kwargs.get("tags") and not kwargs.get("query"):
+            memories = [dict(_memory("tagged-short", content=SHORT_TEXT, tags=["question"]).to_dict())]
+        else:
+            memories = []
+        return {"memories": memories, "total": len(memories), "query": kwargs.get("query"), "mode": kwargs.get("mode")}
+
+
+@pytest.mark.asyncio
+async def test_exact_fallback_stays_raw_and_tag_fallback_is_filtered():
+    result, fallback_used = await _retrieve_search_results(
+        _SparseStorage(), {"query": "question", "limit": 5, "fallback": True}, lambda tags: tags
+    )
+    assert fallback_used is True
+    methods = {m["content_hash"]: m.get("match_method") for m in result["memories"]}
+    # An excerpt found by the exact fallback may be a short text or a continuation chunk.
+    assert methods.get("short") == "exact_fallback"
+    assert methods.get("tail") == "exact_fallback"
+    # A tag-fallback hit is a general result: the noise filter applies to it.
+    assert "tagged-short" not in methods
+
