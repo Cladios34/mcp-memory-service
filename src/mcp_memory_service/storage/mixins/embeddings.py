@@ -119,6 +119,20 @@ def with_embedding_prefix(text: str, kind: str = "passage") -> str:
     return f"{prefix}{text}" if prefix else text
 
 
+def query_embedding_kwargs() -> dict:
+    """Keyword arguments marking a text as a search query for _generate_embedding.
+
+    WHY(2026-11-26): with no prefix configured at all (upstream default) this is empty, so the
+    call stays upstream's one-argument call and a storage or test double whose
+    _generate_embedding(text) takes no ``kind`` keeps working (8 upstream tests added after
+    v12.5 rely on it). As soon as either prefix is set the query is marked as before, so a
+    passage prefix alone still leaves queries unprefixed instead of giving them the passage one.
+    """
+    if os.environ.get("MCP_EMBEDDING_QUERY_PREFIX", "") or os.environ.get("MCP_EMBEDDING_PASSAGE_PREFIX", ""):
+        return {"kind": "query"}
+    return {}
+
+
 class EmbeddingsMixin:
     """Mixin providing embedding model initialization and generation."""
 

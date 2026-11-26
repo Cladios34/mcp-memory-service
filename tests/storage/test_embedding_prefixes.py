@@ -57,6 +57,41 @@ async def test_store_uses_passage_and_search_uses_query(monkeypatch, temp_db_pat
         await storage.close()
 
 
+@pytest.mark.asyncio
+async def test_search_keeps_upstream_call_shape_without_query_prefix(monkeypatch, temp_db_path):
+    """2026-11-26 (v13 port): with no query prefix, retrieve() calls _generate_embedding(text)
+    exactly like upstream, so a one-argument override (8 upstream tests use one) keeps working."""
+    monkeypatch.delenv("MCP_EMBEDDING_QUERY_PREFIX", raising=False)
+    monkeypatch.delenv("MCP_EMBEDDING_PASSAGE_PREFIX", raising=False)
+    storage = SqliteVecMemoryStorage(f"{temp_db_path}/shape.db")
+    await storage.initialize()
+    try:
+        calls = []
+        vec = [0.1] * storage.embedding_dimension
+        monkeypatch.setattr(storage, "_generate_embedding", lambda text: calls.append(text) or vec)
+        await storage.retrieve("chercher une note", n_results=3)
+        assert calls == ["chercher une note"]
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_passage_prefix_alone_leaves_queries_unprefixed(monkeypatch, temp_db_path):
+    """A passage prefix without a query prefix must not put the passage prefix on a query."""
+    monkeypatch.delenv("MCP_EMBEDDING_QUERY_PREFIX", raising=False)
+    monkeypatch.setenv("MCP_EMBEDDING_PASSAGE_PREFIX", "passage: ")
+    storage = SqliteVecMemoryStorage(f"{temp_db_path}/passage-only.db")
+    await storage.initialize()
+    try:
+        model = _RecordingModel(storage.embedding_dimension)
+        storage.embedding_model, storage.enable_cache = model, False
+        await storage.retrieve("chercher une note", n_results=3)
+        assert "chercher une note" in model.seen
+        assert "passage: chercher une note" not in model.seen
+    finally:
+        await storage.close()
+
+
 @pytest.mark.parametrize("raw,expected", [(None, 0.95), ("0.985", 0.985), ("abc", 0.95), ("0", 0.95), ("1.5", 0.95)])
 def test_conflict_threshold_from_env(monkeypatch, raw, expected):
     """Conflict detection compares raw cosine: the threshold must follow the model (2026-11-04)."""
