@@ -46,6 +46,7 @@ def _production_settings(monkeypatch):
     monkeypatch.setenv("MCP_SEARCH_MIN_CONTENT_CHARS", "150")
     # The rerank stage would inflate the pool on its own: keep it out of these tests.
     monkeypatch.delenv("MCP_RERANK_ENABLED", raising=False)
+    monkeypatch.delenv("MCP_MEMORY_SEARCH_DEFAULT_MODE", raising=False)
 
 
 def test_config_defaults_and_overrides(monkeypatch):
@@ -166,3 +167,28 @@ async def test_disabled_by_environment(monkeypatch):
     hashes, _total, call = await _search({"query": "question reformulée", "limit": 2})
     assert hashes == ["tail", "short"]
     assert call["limit"] == 2
+
+
+
+@pytest.mark.asyncio
+async def test_default_mode_from_environment(monkeypatch):
+    monkeypatch.setenv("MCP_MEMORY_SEARCH_DEFAULT_MODE", "hybrid")
+    # No mode named: the configured default applies, with the noise filter.
+    hashes, _total, call = await _search({"query": "question reformulée", "limit": 2})
+    assert call["mode"] == "hybrid"
+    assert hashes == ["note", "head"]
+    # An explicit mode is never changed.
+    _hashes, _total, call = await _search({"query": "question", "mode": "semantic", "limit": 2})
+    assert call["mode"] == "semantic"
+    _hashes, _total, call = await _search({"query": "extrait", "mode": "exact", "limit": 2})
+    assert call["mode"] == "exact"
+    # A listing without a query keeps the upstream default.
+    _hashes, _total, call = await _search({"time_expr": "last week", "limit": 2})
+    assert call["mode"] == "semantic"
+
+
+@pytest.mark.asyncio
+async def test_invalid_default_mode_is_ignored(monkeypatch):
+    monkeypatch.setenv("MCP_MEMORY_SEARCH_DEFAULT_MODE", "exact")
+    _hashes, _total, call = await _search({"query": "question", "limit": 2})
+    assert call["mode"] == "semantic"
