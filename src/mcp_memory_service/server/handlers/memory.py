@@ -1194,6 +1194,17 @@ async def _search_tag_fallback(
 
 async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
     """Run unified retrieval and its optional exact/tag fallback stages."""
+    # Default mode (perso fork, 2026-11-26): a caller that names no mode gets the one
+    # set in MCP_MEMORY_SEARCH_DEFAULT_MODE. WHY: hybrid (BM25 + vectors) is installed
+    # and on by default, but only runs when a caller asks for it, and agents do not.
+    # Measured on the live base (80 frozen questions, top 5): semantic 22 % on
+    # paraphrased questions, hybrid with the noise filter 60 %. An explicit mode and
+    # a search without a query are never changed. Unset or invalid: upstream default.
+    if arguments.get("query") and not arguments.get("mode"):
+        default_mode = (os.getenv("MCP_MEMORY_SEARCH_DEFAULT_MODE") or "").strip().lower()
+        if default_mode in ("semantic", "hybrid"):
+            arguments = {**arguments, "mode": default_mode}
+
     tags = arguments.get("tags")
     if tags:
         tags = normalize_tags(tags)
