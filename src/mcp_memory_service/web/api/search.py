@@ -26,7 +26,12 @@ from pydantic import BaseModel, Field, ValidationError
 
 from ...models.memory import Memory, MemoryQueryResult
 from ...services.memory_service import MemoryService
-from ...storage.base import MemoryStorage
+from ...storage.base import (
+    MemoryStorage,
+    drop_search_noise,
+    search_noise_fetch_limit,
+    search_noise_filter_config,
+)
 
 # OAuth config no longer needed - auth is always enabled
 from ...utils.time_parser import parse_time_expression
@@ -236,7 +241,14 @@ async def semantic_search(
 
     try:
         # Over-fetch if quality boost is enabled (3x to ensure good reranking pool)
-        fetch_limit = request.n_results * 3 if request.quality_boost else request.n_results
+        pool_limit = request.n_results * 3 if request.quality_boost else request.n_results
+        # General-search noise filter (storage/base.py): fetch deeper, drop fragments,
+        # then cut back to the pool the rest of this route expects.
+        hide_continuations, min_chars = search_noise_filter_config()
+        fetch_limit = max(
+            pool_limit,
+            search_noise_fetch_limit(pool_limit, hide_continuations, min_chars),
+        )
 
         # Perform semantic search using the storage layer
         query_results = await storage.retrieve(
@@ -246,6 +258,8 @@ async def semantic_search(
             include_superseded=request.include_superseded,
             as_of=as_of_ts,
         )
+
+        query_results = drop_search_noise(query_results, hide_continuations, min_chars)[:pool_limit]
 
         # Filter by similarity threshold if specified
         if request.similarity_threshold is not None:
